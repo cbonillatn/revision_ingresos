@@ -11,7 +11,7 @@ table{border-collapse:collapse;width:100%;background:#fff}td,th{border-bottom:1p
 th{background:#e2ebea}.u{font-weight:700;white-space:nowrap}label{display:block;margin:8px 0}
 dialog{border:0;border-radius:6px;width:min(460px,90vw)}textarea{width:100%;box-sizing:border-box;height:90px}
 </style></head><body>
-<header><b>Revisión de ingresos</b><button data-v="carga">Cargar base</button><button data-v="rev">Revisar</button><button data-v="seg">Seguimientos</button><span id="who"></span></header>
+<header><b>Revisión de ingresos</b><button data-v="carga">Cargar base</button><button data-v="asig">Asignar</button><button data-v="rev">Revisar</button><button data-v="seg">Seguimientos</button><span id="who"></span></header>
 <main id="m"></main>
 <dialog id="d"></dialog>
 <script>
@@ -27,18 +27,18 @@ async function run(f,a){
 }
 const hoy=()=>new Date().toLocaleDateString('sv');
 const money=n=>'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-let user='', D=[], orden='ubic', base=[], tipos=new Set();
+let conSeries=false, salto=true, mios=true, leidas={}, user='', D=[], orden='ubic', base=[], tipos=new Set();
 
 function modal(html,ok){
-  const d=$('#d');d.innerHTML='<form method="dialog">'+html+'<p><button value="no" formnovalidate>Cancelar</button> <button class="p" value="si">Guardar</button></p></form>';
+  const d=$('#d');d.innerHTML='<form method="dialog">'+html+'<p style="display:flex;flex-direction:row-reverse;gap:8px;justify-content:flex-end"><button class="p" value="si">Guardar</button><button value="no" formnovalidate>Cancelar</button></p></form>';
   d.returnValue='';d.onclose=()=>{if(d.returnValue==='si')ok()};d.showModal();
 }
 document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>ver(b.dataset.v));
 async function ver(v){
-  if(v!=='carga'&&!user)return modal('<label>Nombre de quien revisa<br><input id="n" required></label>',()=>{user=$('#n').value.trim();if(user){$('#who').textContent=user;ver(v)}});
+  if((v==='rev'||v==='seg')&&!user)return modal('<label>Nombre de quien revisa<br><input id="n" required></label>',()=>{user=$('#n').value.trim();if(user){$('#who').textContent=user;ver(v)}});
   document.querySelectorAll('[data-v]').forEach(b=>b.classList.toggle('on',b.dataset.v===v));
   if(v==='carga')return carga();
-  $('#m').textContent='Cargando…';D=await run('datos');v==='rev'?revisar():seguimientos();
+  $('#m').textContent='Cargando…';D=await run('datos');({rev:revisar,asig:asignar,seg:seguimientos})[v]();
 }
 
 // ---- Carga y armado de la base ----
@@ -60,6 +60,7 @@ async function procesar(){
   ub.forEach(r=>{const k=r.CODIGO.trim();(U[k]=U[k]||new Set()).add(r.UBICACION.trim())});
   base=mov.map(r=>{const art=r.Articulo.trim(),v=I[art]||{stock:0,cu:0},cant=num(r.Cantidad);return {
     id:[r['Tipo Doc'],r.Documento,art].join('|'),fecha:r['Fecha Procesa'],tipo:r['Tipo Doc'],ntipo:r['Nombre Tipo Doc'].trim(),doc:r.Documento,art:art,nombre:r['Nombre Articulo'],cant:cant,stock:v.stock,cu:v.cu,cr:Math.round(v.cu*cant*100)/100,procesa:r.Procesa,
+    series:[...new Set(mov.filter(m=>m['Tipo Doc']===r['Tipo Doc']&&m.Documento===r.Documento&&m.Articulo.trim()===art).map(m=>(m.NumeroSerie||'').trim()).filter(Boolean))].join(' | '),
     ubic:U[art]?[...U[art]].join(', '):(r['UBICACIÓN']||'')};});
   const todos=[...new Set(base.map(x=>x.ntipo))].sort();
   tipos=new Set(todos.filter(t=>/^DEVOL|^TRASLADO INTERBODEGA ENTRADA/.test(t)));
@@ -73,14 +74,41 @@ async function procesar(){
 
 // ---- Revisión ----
 function revisar(){
-  const L=D.filter(x=>!x.obs).sort(orden==='cr'?(a,b)=>b.cr-a.cr:(a,b)=>(a.ubic||'~').localeCompare(b.ubic||'~'));
-  $('#m').innerHTML=`Revisados ${D.length-L.length} de ${D.length}. Ordenar por <select id="o"><option value="ubic">Ubicación</option><option value="cr">Costo recp (mayor a menor)</option></select> Fecha de revisión <input type="date" id="fr" value="${hoy()}">
-  <div class="w"><table><tr>${['Ubicación','Fecha Procesa','Tipo Doc','Documento','Articulo','Nombre Articulo','Cantidad','Stock','Costo recp','Procesa','Observación',''].map(h=>'<th>'+h+'</th>').join('')}</tr>${L.map((x,i)=>`<tr><td class="u">${esc(x.ubic)}</td>${[x.fecha,x.ntipo,x.doc,x.art,x.nombre,x.cant,x.stock,money(x.cr),x.procesa].map(v=>'<td>'+esc(v)+'</td>').join('')}<td><select id="s${i}"><option value="OK">OK</option><option value="NOVEDAD">Novedad</option></select></td><td><button data-i="${i}">Guardar</button></td></tr>`).join('')}</table></div>`;
+  const P=D.filter(x=>!x.obs), L=P.filter(x=>!mios||!x.asig||x.asig.toLowerCase()===user.toLowerCase()).sort(orden==='cr'?(a,b)=>b.cr-a.cr:(a,b)=>(a.ubic||'~').localeCompare(b.ubic||'~'));
+  $('#m').innerHTML=`Revisados ${D.length-P.length} de ${D.length}. <label><input type="checkbox" id="mi" ${mios?'checked':''}> Solo míos y sin asignar</label><label><input type="checkbox" id="cs" ${conSeries?'checked':''}> Comparar series</label> ${conSeries?'Al pistolear <select id="sa"><option value="1">pasar a la siguiente fila</option><option value="0">quedarme en la misma fila</option></select>':''} Ordenar por <select id="o"><option value="ubic">Ubicación</option><option value="cr">Costo recp (mayor a menor)</option></select> Fecha de revisión <input type="date" id="fr" value="${hoy()}">
+  <div class="w"><table><tr>${['Ubicación','Fecha Procesa','Tipo Doc','Documento','Articulo','Nombre Articulo','Cantidad','Stock','Costo recp','Procesa',...(conSeries?['Series']:[]),'Observación',''].map(h=>'<th>'+h+'</th>').join('')}</tr>${L.map((x,i)=>`<tr><td class="u">${esc(x.ubic)}</td>${[x.fecha,x.ntipo,x.doc,x.art,x.nombre,x.cant,x.stock,money(x.cr),x.procesa].map(v=>'<td>'+esc(v)+'</td>').join('')}${conSeries?`<td><input id="q${i}" placeholder="Pistolear serie" autocomplete="off"><div id="r${i}"></div><button data-b="${i}">Borrar lecturas</button></td>`:''}<td><select id="s${i}"><option value="OK">OK</option><option value="NOVEDAD">Novedad</option></select></td><td><button data-i="${i}">Guardar</button></td></tr>`).join('')}</table></div>`;
   $('#o').value=orden;$('#o').onchange=e=>{orden=e.target.value;revisar()};
-  const guardar=async(x,estado,nota)=>{await run('revisar',{id:x.id,estado,nota,usuario:user,fecha:$('#fr').value||hoy()});Object.assign(x,{obs:estado});revisar()};
-  const novedad=(x,sel)=>modal(`<h3>Novedad ${esc(x.art)}</h3><p>${esc(x.nombre)}</p><textarea id="t" required placeholder="Qué se debe corregir"></textarea>`,()=>guardar(x,'NOVEDAD',$('#t').value.trim()));
+  $('#mi').onchange=e=>{mios=e.target.checked;revisar()};
+  $('#cs').onchange=e=>{conSeries=e.target.checked;revisar()};
+  if(conSeries){$('#sa').value=salto?'1':'0';$('#sa').onchange=e=>salto=e.target.value==='1';}
+  const guardar=async(x,estado,nota)=>{await run('revisar',{series:comparar(x).texto,id:x.id,estado,nota,usuario:user,fecha:$('#fr').value||hoy()});Object.assign(x,{obs:estado});revisar()};
+  const novedad=(x,sel)=>modal(`<h3>Novedad ${esc(x.art)}</h3><p>${esc(x.nombre)}</p><textarea id="t" required placeholder="Qué se debe corregir">${esc(comparar(x).dif)}</textarea>`,()=>guardar(x,'NOVEDAD',$('#t').value.trim()));
   L.forEach((x,i)=>{const s=$('#s'+i);s.onchange=()=>{if(s.value==='NOVEDAD')novedad(x,s)};
-    $(`[data-i="${i}"]`).onclick=e=>{if(s.value==='NOVEDAD')return novedad(x,s);e.target.disabled=true;guardar(x,'OK','').catch(()=>e.target.disabled=false)}});
+    $(`[data-i="${i}"]`).onclick=e=>{if(s.value==='NOVEDAD'||comparar(x).dif){s.value='NOVEDAD';return novedad(x,s)}e.target.disabled=true;guardar(x,'OK','').catch(()=>e.target.disabled=false)}});
+  if(conSeries)L.forEach((x,i)=>{
+    const q=$('#q'+i), pintar=()=>{const c=comparar(x);$('#r'+i).innerHTML=c.texto?esc(c.texto):`En archivo: ${esc(x.series||'sin series')}`;$('#r'+i).style.color=c.dif?'#b3261e':''};
+    pintar();
+    q.onkeydown=e=>{if(e.key!=='Enter')return;e.preventDefault();const v=q.value.trim();if(!v)return;
+      const l=leidas[x.id]=leidas[x.id]||[];
+      if(l.some(a=>a.toUpperCase()===v.toUpperCase()))alert('Serie ya pistoleada: '+v);else l.push(v);
+      q.value='';pintar();if(salto&&$('#q'+(i+1)))$('#q'+(i+1)).focus();};
+    $(`[data-b="${i}"]`).onclick=()=>{delete leidas[x.id];pintar();q.focus()};
+  });
+}
+function comparar(x){
+  const l=leidas[x.id]||[];if(!l.length)return {texto:'',dif:''};
+  const up=a=>a.toUpperCase(), esp=x.series?x.series.split(' | '):[];
+  const falta=esp.filter(a=>!l.some(b=>up(a)===up(b))), sobra=l.filter(a=>!esp.some(b=>up(a)===up(b)));
+  const dif=[falta.length?'Faltan: '+falta.join(', '):'',sobra.length?'No están en el archivo: '+sobra.join(', '):''].filter(Boolean).join('. ');
+  return {texto:`Coinciden ${esp.length-falta.length}/${esp.length}. ${dif}`,dif};
+}
+
+// ---- Asignación ----
+function asignar(){
+  const L=D.filter(x=>!x.obs).sort((a,b)=>(a.ubic||'~').localeCompare(b.ubic||'~'));
+  $('#m').innerHTML=`<input id="an" placeholder="Nombre de la persona"> <button class="p" id="ab">Asignar marcados</button> <label><input type="checkbox" id="at"> Marcar todos</label><div class="w"><table><tr><th></th><th>Ubicación</th><th>Articulo</th><th>Nombre Articulo</th><th>Costo recp</th><th>Asignado a</th></tr>${L.map(x=>`<tr><td><input type="checkbox" class="ck" value="${esc(x.id)}"></td><td class="u">${esc(x.ubic)}</td><td>${esc(x.art)}</td><td>${esc(x.nombre)}</td><td>${money(x.cr)}</td><td>${esc(x.asig)}</td></tr>`).join('')}</table></div>`;
+  $('#at').onchange=e=>document.querySelectorAll('.ck').forEach(c=>c.checked=e.target.checked);
+  $('#ab').onclick=async()=>{const ids=[...document.querySelectorAll('.ck:checked')].map(c=>c.value);if(!ids.length)return alert('Marque al menos un ítem');await run('asignar',{ids,nombre:$('#an').value.trim()});ver('asig')};
 }
 
 // ---- Seguimientos ----
